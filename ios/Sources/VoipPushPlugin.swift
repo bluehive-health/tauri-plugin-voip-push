@@ -911,7 +911,10 @@ extension VoipPushPlugin: UNUserNotificationCenterDelegate {
       }
     }
     do {
-      try trigger("notification_tap", data: tap)
+      // A signal only: the tap's data comes from the drain command, which
+      // needs `allow-drain-pending-notification-taps`. Listeners (allowed by
+      // `voip-push:minimal`) must not receive push data.
+      try trigger("notification_tap", data: [String: String]())
     } catch {
       NSLog("[voip-push] notification_tap trigger failed: %@", error.localizedDescription)
     }

@@ -14,10 +14,11 @@ permissions = [
 # For apps that load remote or otherwise less-trusted content: token
 # registration and rotation events only, without the call-action bridge
 # (drained actions carry signed call-join tokens, and end_call can kill
-# live calls).
+# live calls) or alert-tap data. Listening is allowed, so the tap event is a
+# payload-free signal; tap data needs allow-drain-pending-notification-taps.
 [[set]]
 identifier = "minimal"
-description = "Push-token registration and rotation events only — no access to queued call actions (which carry call-join tokens) or to ending calls."
+description = "Push-token registration and rotation events only — no access to queued call actions (which carry call-join tokens), alert-notification tap data, or ending calls. The notification_tap event it can listen to carries no data."
 permissions = [
   "allow-register-for-push",
   "allow-register-listener",

@@ -100,14 +100,12 @@ export async function drainPendingNotificationTaps(): Promise<NotificationTap[]>
 }
 
 /**
- * The user tapped an alert notification while the webview was alive. The
- * tap is also queued: drain it (and dedupe on `id`) rather than handling
- * both the event and the drained copy.
+ * A tap on an alert notification was queued. The event carries no data
+ * (any window allowed to listen would otherwise see the push's contents):
+ * call {@link drainPendingNotificationTaps} to get the taps.
  */
-export async function onNotificationTap(
-  handler: (tap: NotificationTap) => void,
-): Promise<PluginListener> {
-  return addPluginListener(PLUGIN, 'notification_tap', handler);
+export async function onNotificationTap(handler: () => void): Promise<PluginListener> {
+  return addPluginListener(PLUGIN, 'notification_tap', () => handler());
 }
 
 /**

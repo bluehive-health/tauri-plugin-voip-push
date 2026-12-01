@@ -80,9 +80,12 @@ class VoipPushPlugin(activity: Activity) : Plugin(activity) {
     }
 
     private fun handleIntent(intent: Intent?) {
-        val tap = NotificationTaps.recordFromIntent(appContext, intent) ?: return
+        NotificationTaps.recordFromIntent(appContext, intent) ?: return
         try {
-            trigger("notification_tap", tapToJs(tap))
+            // A signal only: the tap's data comes from the drain command,
+            // which needs `allow-drain-pending-notification-taps`. Listeners
+            // (allowed by `voip-push:minimal`) must not receive push data.
+            trigger("notification_tap", JSObject())
         } catch (e: Exception) {
             /* webview not ready — its post-boot drain picks the tap up */
         }

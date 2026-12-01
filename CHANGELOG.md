@@ -38,7 +38,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `onNotificationTap` and `drainPendingNotificationTaps`. Call-ring
   behavior is unchanged. Tap ids are unique per delivered notification;
   nested iOS payload values are JSON-encoded; Android persists the queue
-  so a tap survives process death.
+  so a tap survives process death. The `notification_tap` event is a
+  payload-free signal; tap data is only returned by the drain command, so a
+  window granted `voip-push:minimal` (which may listen) can't read it.
 
 - Native answer callback: ring pushes may carry an optional `answer_url`.
   When the user answers on the native call UI, the plugin POSTs

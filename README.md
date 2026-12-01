@@ -232,7 +232,7 @@ of a user's devices when the ring resolves anywhere.
 | `fcm_token`     | Android  | FCM token rotated mid-session                       |
 | `call_action`   | both     | A native call action was queued — drain the queue   |
 | `audio_session` | iOS      | CallKit activated/deactivated the app audio session |
-| `notification_tap` | both  | The user tapped an alert (non-call) notification     |
+| `notification_tap` | both  | An alert-notification tap was queued — drain the queue (no payload) |
 
 The two token events stay separate on purpose: iOS carries **two** tokens
 (APNs alert + PushKit VoIP) with different destinations on your server,
@@ -251,9 +251,9 @@ Ordinary alert pushes (APNs `alert` pushes, FCM `notification` messages)
 are not calls, but apps usually want to know which one was tapped. A tap,
 whether the app was in the foreground, in the background, or cold-launched
 by it, is queued as `{ id, data, tappedAt }` and announced with
-`notification_tap`. Drain with `drain_pending_notification_taps` on the
-event and once after boot; the queue is deduped by `id`, capped at 20 and
-age-expired after 24 hours.
+`notification_tap`. The event carries **no payload**: drain with
+`drain_pending_notification_taps` on the event and once after boot. The
+queue is deduped by `id`, capped at 20 and age-expired after 24 hours.
 
 - **`id`** is unique per delivered notification. On iOS it is the request
   identifier plus the delivery time, because the request identifier alone
@@ -310,7 +310,11 @@ between the tap and the webview's first drain.
   [Android setup](#android-setup)).
 - **Capability scoping.** `voip-push:default` grants the full surface. For
   windows that load remote/untrusted content, grant `voip-push:minimal`
-  (registration + listeners only) — or nothing.
+  (registration + listeners only) — or nothing. Listening is not a way
+  around the drain commands: `notification_tap` (and Android's
+  `call_action`) carry no payload, so only a window allowed to drain
+  (`allow-drain-pending-notification-taps`, part of `default`) sees a tap's
+  push data.
 - **Payload trust.** Ring payloads come from your server via APNs/FCM.
   Malformed or expired pushes are reported to CallKit as throwaway calls
   (Apple's contract) or dropped (Android); no payload data is evaluated or
