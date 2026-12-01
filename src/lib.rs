@@ -83,11 +83,14 @@ pub struct DrainedCallActions {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NotificationTap {
-    /// Identifier of the tapped notification (APNs request identifier /
-    /// FCM message id). Stable for one notification, so it dedupes.
+    /// Identifier of the tapped notification, unique per delivery: on iOS
+    /// the request identifier plus its delivery time (the identifier alone
+    /// equals `apns-collapse-id` when one is set), on Android the FCM
+    /// message id. Stable for one notification, so it dedupes.
     pub id: String,
     /// The push's custom data: every top-level key except `aps` (iOS) or the
-    /// FCM `data` map (Android). Non-string values are stringified.
+    /// FCM `data` map (Android). Non-string values are stringified (iOS
+    /// objects, arrays and null as JSON).
     #[serde(default)]
     pub data: std::collections::BTreeMap<String, String>,
     /// When the tap happened, in milliseconds since the Unix epoch.

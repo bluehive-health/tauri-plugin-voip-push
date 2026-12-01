@@ -80,8 +80,7 @@ class VoipPushPlugin(activity: Activity) : Plugin(activity) {
     }
 
     private fun handleIntent(intent: Intent?) {
-        val tap = NotificationTaps.fromIntent(appContext, intent) ?: return
-        NotificationTaps.enqueue(tap)
+        val tap = NotificationTaps.recordFromIntent(appContext, intent) ?: return
         try {
             trigger("notification_tap", tapToJs(tap))
         } catch (e: Exception) {
@@ -96,7 +95,7 @@ class VoipPushPlugin(activity: Activity) : Plugin(activity) {
     @Command
     fun drainPendingNotificationTaps(invoke: Invoke) {
         val arr = JSArray()
-        for (tap in NotificationTaps.drain()) arr.put(tapToJs(tap))
+        for (tap in NotificationTaps.drain(appContext)) arr.put(tapToJs(tap))
         invoke.resolve(JSObject().apply { put("taps", arr) })
     }
 

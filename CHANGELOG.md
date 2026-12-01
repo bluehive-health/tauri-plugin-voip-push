@@ -13,7 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   shown as banners while the app is in the foreground instead of being
   hidden.
 - Android: FCM notification messages that arrive while the app is in the
-  foreground are now drawn (they were dropped), so they can be tapped.
+  foreground are now drawn (they were dropped), so they can be tapped. They
+  use FCM's `default_notification_icon` metadata (or a bundled monochrome
+  bell), never the launcher icon.
 
 ### Fixed
 
@@ -34,7 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   on iOS and Android. Drain with the new `drain_pending_notification_taps`
   command (allowed by `voip-push:default`); guest-js adds
   `onNotificationTap` and `drainPendingNotificationTaps`. Call-ring
-  behavior is unchanged.
+  behavior is unchanged. Tap ids are unique per delivered notification;
+  nested iOS payload values are JSON-encoded; Android persists the queue
+  so a tap survives process death.
 
 - Native answer callback: ring pushes may carry an optional `answer_url`.
   When the user answers on the native call UI, the plugin POSTs

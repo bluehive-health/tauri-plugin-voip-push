@@ -119,16 +119,24 @@ struct DrainCallActionsResponse: Encodable {
 
 /// A tap on a remote alert notification, queued until the webview drains it.
 struct NotificationTap: Encodable {
-  /// The notification request identifier — stable per notification.
+  /// Unique per delivered notification: the request identifier plus its
+  /// delivery time. (The request identifier alone equals `apns-collapse-id`
+  /// when one is set, so every push that replaces an earlier banner would
+  /// otherwise share an id.)
   let id: String
   /// The push's custom top-level keys (everything but `aps`), as strings.
   let data: [String: String]
   /// Milliseconds since the Unix epoch.
   let tappedAt: Double
 
-  /// Custom payload keys of a push, stringified. `aps` is APNs' own and
-  /// nested values have no string form the webview could use, so both are
-  /// dropped.
+  static func id(for notification: UNNotification) -> String {
+    let deliveredMs = Int64((notification.date.timeIntervalSince1970 * 1000).rounded())
+    return "\(notification.request.identifier)@\(deliveredMs)"
+  }
+
+  /// Custom payload keys of a push, as strings. `aps` is APNs' own and is
+  /// dropped. Strings pass through, numbers and booleans are stringified,
+  /// and objects, arrays and null are JSON-encoded (never silently dropped).
   static func data(from userInfo: [AnyHashable: Any]) -> [String: String] {
     var out: [String: String] = [:]
     for (key, value) in userInfo {
@@ -136,7 +144,16 @@ struct NotificationTap: Encodable {
       switch value {
       case let string as String: out[key] = string
       case let number as NSNumber: out[key] = number.stringValue
-      default: continue
+      case is NSNull: out[key] = "null"
+      default:
+        if JSONSerialization.isValidJSONObject(value),
+          let json = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]),
+          let string = String(data: json, encoding: .utf8)
+        {
+          out[key] = string
+        } else {
+          out[key] = String(describing: value)
+        }
       }
     }
     return out
@@ -942,7 +959,7 @@ extension VoipPushPlugin: UNUserNotificationCenterDelegate {
     if VoipPushPlugin.isRemote(notification) {
       if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
         let tap = NotificationTap(
-          id: notification.request.identifier,
+          id: NotificationTap.id(for: notification),
           data: NotificationTap.data(from: notification.request.content.userInfo),
           tappedAt: (Date().timeIntervalSince1970 * 1000).rounded())
         DispatchQueue.main.async { self.enqueueNotificationTap(tap) }

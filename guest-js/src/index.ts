@@ -53,9 +53,16 @@ export interface CallAction {
 
 /** A tap on an alert (non-call) push notification. */
 export interface NotificationTap {
-  /** Notification id (APNs request identifier / FCM message id). */
+  /**
+   * Unique per delivered notification: iOS, the request identifier plus its
+   * delivery time (the identifier alone equals `apns-collapse-id` when set);
+   * Android, the FCM message id.
+   */
   id: string;
-  /** The push's custom data: top-level keys minus `aps` (iOS), or the FCM `data` map. */
+  /**
+   * The push's custom data: top-level keys minus `aps` (iOS; objects, arrays
+   * and null JSON-encoded), or the FCM `data` map. Untrusted: validate it.
+   */
   data: Record<string, string>;
   /** Milliseconds since the Unix epoch. */
   tappedAt: number;

@@ -75,13 +75,17 @@ tauri::Builder::default()
   (services, receiver, full-screen activity, permissions) merges into your
   app automatically.
 - Your server sends **high-priority data-only** FCM messages for rings.
-- **Exclude the plugin's state file from backups.** Queued call actions
+- **Exclude the plugin's state files from backups.** Queued call actions
   (and their join tokens) persist in
-  `shared_prefs/voip_push_call_state.xml`; if your app allows backups
+  `shared_prefs/voip_push_call_state.xml`, and queued alert taps in
+  `shared_prefs/voip_push_notification_taps.xml`; if your app allows backups
   (`android:allowBackup="true"`, the default), exclude that file via
   [`android:fullBackupContent` / `dataExtractionRules`](https://developer.android.com/identity/data/autobackup#IncludingFiles),
   or set `android:allowBackup="false"`. Tokens are short-lived and
   age-expired by the plugin, but they should never leave the device.
+- **Set a notification icon** (`com.google.firebase.messaging.default_notification_icon`
+  metadata, a monochrome drawable) for the alert banners the plugin draws
+  in the foreground; see [Alert-notification taps](#alert-notification-taps).
 
 ## JavaScript usage
 
@@ -247,10 +251,18 @@ Ordinary alert pushes (APNs `alert` pushes, FCM `notification` messages)
 are not calls, but apps usually want to know which one was tapped. A tap,
 whether the app was in the foreground, in the background, or cold-launched
 by it, is queued as `{ id, data, tappedAt }` and announced with
-`notification_tap`. `data` is the push's custom keys: every top-level key
-except `aps` on iOS, the `data` map on Android. Drain with
-`drain_pending_notification_taps` on the event and once after boot; the
-queue is deduped by `id`, capped at 20 and age-expired after 24 hours.
+`notification_tap`. Drain with `drain_pending_notification_taps` on the
+event and once after boot; the queue is deduped by `id`, capped at 20 and
+age-expired after 24 hours.
+
+- **`id`** is unique per delivered notification. On iOS it is the request
+  identifier plus the delivery time, because the request identifier alone
+  equals `apns-collapse-id` when one is set (every push that replaces a
+  banner would share it). On Android it is the FCM message id.
+- **`data`** is the push's custom keys, as strings: every top-level key
+  except `aps` on iOS (numbers and booleans stringified; objects, arrays
+  and null JSON-encoded), the `data` map on Android. Treat it as untrusted
+  input: validate ids and links before acting on them.
 
 - **iOS:** the plugin becomes the `UNUserNotificationCenter` delegate and
   forwards local notifications to the delegate that was there before it
@@ -262,8 +274,28 @@ queue is deduped by `id`, capped at 20 and age-expired after 24 hours.
   `singleTop` (Tauri's default is `singleTask`). FCM draws notification
   messages only in the background; in the foreground the plugin draws them
   itself, on its "Alerts" channel unless the message names an existing
-  channel. Handled ids are remembered so a recreated activity or a launch
-  from Recents doesn't report the same tap twice.
+  channel, with the `com.google.firebase.messaging.default_notification_icon`
+  (and `…default_notification_color`) metadata FCM uses, or the plugin's
+  monochrome bell if the app sets none. Set that metadata to a monochrome
+  drawable: the launcher icon is never used, since an adaptive icon as a
+  small icon crashes Android 8.0. A banner replaces an earlier one only when
+  the message has an explicit `tag` or a custom collapse key. Handled ids
+  are remembered so a recreated activity or a launch from Recents doesn't
+  report the same tap twice, and a launcher intent is only treated as a tap
+  when it carries FCM's own keys (or the plugin's, for banners it drew).
+
+**Plugin order (iOS, cold launch).** The plugin installs its notification
+delegate when it is initialised and again when it loads, wrapping whatever
+delegate was there. Register it *after* any plugin that sets the
+`UNUserNotificationCenter` delegate (such as `tauri-plugin-notification`):
+a plugin that sets the delegate later replaces this one, and a tap that
+cold-launches the app is then delivered there and never reported.
+
+**Durability.** Android persists the tap queue in SharedPreferences, in the
+same write that marks the tap handled, so a tap survives the process dying
+before the webview drains it. iOS keeps the queue in memory: the tap itself
+launches (or wakes) the app, so it is lost only if the app is terminated
+between the tap and the webview's first drain.
 
 ## Security
 
@@ -272,8 +304,10 @@ queue is deduped by `id`, capped at 20 and age-expired after 24 hours.
   un-drained actions after 24 hours, and caps the queue at 50 entries. Keep
   server-side lifetimes short (a ring's lifetime) and single-use.
 - **Android at-rest state.** Rings and queued actions persist in
-  SharedPreferences so they survive process death. Exclude
-  `voip_push_call_state.xml` from backups (see [Android setup](#android-setup)).
+  SharedPreferences so they survive process death, as do queued alert
+  taps (`voip_push_notification_taps.xml`: tap ids and the push's data
+  keys, for at most 24 hours). Exclude both files from backups (see
+  [Android setup](#android-setup)).
 - **Capability scoping.** `voip-push:default` grants the full surface. For
   windows that load remote/untrusted content, grant `voip-push:minimal`
   (registration + listeners only) — or nothing.
