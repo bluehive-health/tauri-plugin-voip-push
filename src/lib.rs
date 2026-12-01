@@ -77,11 +77,36 @@ pub struct DrainedCallActions {
     pub actions: Vec<CallAction>,
 }
 
+/// A tap on an ordinary (alert, non-call) push notification, queued until the
+/// webview drains it via `drain_pending_notification_taps`. Call-ring
+/// notifications never produce one: they go through `CallAction`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationTap {
+    /// Identifier of the tapped notification (APNs request identifier /
+    /// FCM message id). Stable for one notification, so it dedupes.
+    pub id: String,
+    /// The push's custom data: every top-level key except `aps` (iOS) or the
+    /// FCM `data` map (Android). Non-string values are stringified.
+    #[serde(default)]
+    pub data: std::collections::BTreeMap<String, String>,
+    /// When the tap happened, in milliseconds since the Unix epoch.
+    pub tapped_at: f64,
+}
+
+/// Response of `drain_pending_notification_taps`.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DrainedNotificationTaps {
+    pub taps: Vec<NotificationTap>,
+}
+
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("voip-push")
         .invoke_handler(tauri::generate_handler![
             commands::register_for_push,
             commands::drain_pending_call_actions,
+            commands::drain_pending_notification_taps,
             commands::end_call,
         ])
         .setup(|app, api| {
@@ -128,6 +153,28 @@ mod tests {
         assert_eq!(json["callId"], "call-1");
         assert!(json.get("joinToken").is_none());
         assert!(json.get("lineName").is_none());
+    }
+
+    #[test]
+    fn notification_tap_round_trips_native_payload() {
+        let native = r#"{"id":"msg-1","data":{"alert_id":"a1","deep_link":"/calls/c1"},"tappedAt":1700000000000}"#;
+        let tap: NotificationTap = serde_json::from_str(native).unwrap();
+        assert_eq!(tap.id, "msg-1");
+        assert_eq!(tap.data.get("alert_id").map(String::as_str), Some("a1"));
+        let json = serde_json::to_value(&tap).unwrap();
+        assert_eq!(json["tappedAt"], 1700000000000.0);
+        assert_eq!(json["data"]["deep_link"], "/calls/c1");
+    }
+
+    #[test]
+    fn notification_tap_tolerates_missing_data() {
+        let tap: NotificationTap = serde_json::from_str(r#"{"id":"n","tappedAt":1}"#).unwrap();
+        assert!(tap.data.is_empty());
+        let drained = DrainedNotificationTaps::default();
+        assert_eq!(
+            serde_json::to_value(drained).unwrap()["taps"],
+            serde_json::json!([])
+        );
     }
 
     #[test]

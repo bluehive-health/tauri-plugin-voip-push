@@ -59,6 +59,18 @@ import WebKit
  *     deactivating. A `didActivate` that still lands with no call left is
  *     released here, since nothing else will.
  *
+ * Alert-notification taps:
+ *
+ *   - The plugin becomes the `UNUserNotificationCenter` delegate (chaining to
+ *     whichever delegate was installed before it, e.g. the Tauri
+ *     notification plugin, for local notifications). Remote (APNs) alert
+ *     notifications are shown as banners while the app is in the
+ *     foreground, and a tap on one — foreground, background, or the tap that
+ *     cold-launches the app — is queued as a `NotificationTap` and announced
+ *     with a `notification_tap` event. The webview drains the queue with
+ *     `drainPendingNotificationTaps`, exactly like call actions. VoIP ring
+ *     pushes never reach this path (PushKit + CallKit handle them).
+ *
  * Everything CallKit-related runs on the main queue (PushKit is created with
  * `.main`, the CXProvider delegate queue is nil = main), so the call-state
  * dictionaries need no locking.
@@ -103,6 +115,36 @@ struct DeferredEnd {
 
 struct DrainCallActionsResponse: Encodable {
   let actions: [PendingCallAction]
+}
+
+/// A tap on a remote alert notification, queued until the webview drains it.
+struct NotificationTap: Encodable {
+  /// The notification request identifier — stable per notification.
+  let id: String
+  /// The push's custom top-level keys (everything but `aps`), as strings.
+  let data: [String: String]
+  /// Milliseconds since the Unix epoch.
+  let tappedAt: Double
+
+  /// Custom payload keys of a push, stringified. `aps` is APNs' own and
+  /// nested values have no string form the webview could use, so both are
+  /// dropped.
+  static func data(from userInfo: [AnyHashable: Any]) -> [String: String] {
+    var out: [String: String] = [:]
+    for (key, value) in userInfo {
+      guard let key = key as? String, key != "aps" else { continue }
+      switch value {
+      case let string as String: out[key] = string
+      case let number as NSNumber: out[key] = number.stringValue
+      default: continue
+      }
+    }
+    return out
+  }
+}
+
+struct DrainNotificationTapsResponse: Encodable {
+  let taps: [NotificationTap]
 }
 
 class VoipPushPlugin: Plugin {
@@ -175,9 +217,20 @@ class VoipPushPlugin: Plugin {
   /// `enqueueCallAction` / `prunePendingCallActions`.
   private var pendingCallActions: [QueuedCallAction] = []
 
+  /// Alert-notification taps not yet drained by the webview (main-queue
+  /// only). Deduped by id, capped and age-expired like call actions.
+  private var pendingNotificationTaps: [NotificationTap] = []
+  private static let maxPendingNotificationTaps = 20
+  /// The `UNUserNotificationCenter` delegate installed before ours; local
+  /// notifications are forwarded to it. Weak, like the center's own ref.
+  private weak var previousNotificationDelegate: UNUserNotificationCenterDelegate?
+
   override init() {
     super.init()
     VoipPushPlugin.instance = self
+    // Must be in place before the app finishes launching, or the tap that
+    // cold-launched the app is never delivered.
+    installNotificationDelegate()
     DispatchQueue.main.async {
       self.setUpCallKit()
       self.setUpPushKit()
@@ -186,6 +239,9 @@ class VoipPushPlugin: Plugin {
 
   override public func load(webview: WKWebView) {
     VoipPushPlugin.instance = self
+    // A plugin loaded after us may have replaced the delegate; take it back
+    // (chaining to it) so remote-notification taps still reach us.
+    installNotificationDelegate()
   }
 
   @objc public func registerForPush(_ invoke: Invoke) {
@@ -798,5 +854,111 @@ extension VoipPushPlugin: PKPushRegistryDelegate, CXProviderDelegate {
     enqueueCallAction(PendingCallAction(kind: kind, callId: callId))
     cleanUpCall(callId)
     action.fulfill()
+  }
+}
+
+// MARK: - Alert-notification taps (UNUserNotificationCenter)
+
+extension VoipPushPlugin: UNUserNotificationCenterDelegate {
+
+  fileprivate func installNotificationDelegate() {
+    let center = UNUserNotificationCenter.current()
+    if let current = center.delegate, current === self { return }
+    previousNotificationDelegate = center.delegate
+    center.delegate = self
+  }
+
+  private static func isRemote(_ notification: UNNotification) -> Bool {
+    notification.request.trigger is UNPushNotificationTrigger
+  }
+
+  /// Return (and clear) the queued notification taps. The webview calls this
+  /// after it boots (the tap that cold-launched the app waits here) and on
+  /// every `notification_tap` event.
+  @objc func drainPendingNotificationTaps(_ invoke: Invoke) {
+    DispatchQueue.main.async {
+      self.prunePendingNotificationTaps()
+      let taps = self.pendingNotificationTaps
+      self.pendingNotificationTaps = []
+      invoke.resolve(DrainNotificationTapsResponse(taps: taps))
+    }
+  }
+
+  private func enqueueNotificationTap(_ tap: NotificationTap) {
+    prunePendingNotificationTaps()
+    if !pendingNotificationTaps.contains(where: { $0.id == tap.id }) {
+      pendingNotificationTaps.append(tap)
+      if pendingNotificationTaps.count > VoipPushPlugin.maxPendingNotificationTaps {
+        pendingNotificationTaps.removeFirst(
+          pendingNotificationTaps.count - VoipPushPlugin.maxPendingNotificationTaps)
+      }
+    }
+    do {
+      try trigger("notification_tap", data: tap)
+    } catch {
+      NSLog("[voip-push] notification_tap trigger failed: %@", error.localizedDescription)
+    }
+  }
+
+  private func prunePendingNotificationTaps() {
+    let cutoffMs = (Date().timeIntervalSince1970 - VoipPushPlugin.maxPendingActionAge) * 1000
+    pendingNotificationTaps.removeAll { $0.tappedAt < cutoffMs }
+  }
+
+  /// Show remote alerts while the app is in the foreground (iOS hides them
+  /// by default), so they can be tapped there too. Local notifications keep
+  /// whatever presentation the previous delegate chooses.
+  public func userNotificationCenter(
+    _ center: UNUserNotificationCenter,
+    willPresent notification: UNNotification,
+    withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+  ) {
+    if VoipPushPlugin.isRemote(notification) {
+      if #available(iOS 14.0, *) {
+        completionHandler([.banner, .list, .sound, .badge])
+      } else {
+        completionHandler([.alert, .sound, .badge])
+      }
+      return
+    }
+    if let previous = previousNotificationDelegate,
+      previous.responds(
+        to: #selector(
+          UNUserNotificationCenterDelegate.userNotificationCenter(_:willPresent:withCompletionHandler:)))
+    {
+      previous.userNotificationCenter?(
+        center, willPresent: notification, withCompletionHandler: completionHandler)
+    } else {
+      completionHandler([])
+    }
+  }
+
+  public func userNotificationCenter(
+    _ center: UNUserNotificationCenter,
+    didReceive response: UNNotificationResponse,
+    withCompletionHandler completionHandler: @escaping () -> Void
+  ) {
+    let notification = response.notification
+    if VoipPushPlugin.isRemote(notification) {
+      if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
+        let tap = NotificationTap(
+          id: notification.request.identifier,
+          data: NotificationTap.data(from: notification.request.content.userInfo),
+          tappedAt: (Date().timeIntervalSince1970 * 1000).rounded())
+        DispatchQueue.main.async { self.enqueueNotificationTap(tap) }
+      }
+      completionHandler()
+      return
+    }
+    if let previous = previousNotificationDelegate,
+      previous.responds(
+        to: #selector(
+          UNUserNotificationCenterDelegate.userNotificationCenter(_:didReceive:withCompletionHandler:)))
+    {
+      previous.userNotificationCenter?(
+        center, didReceive: response, withCompletionHandler: completionHandler)
+    } else {
+      completionHandler()
+    }
   }
 }

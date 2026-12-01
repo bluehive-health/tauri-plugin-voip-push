@@ -17,8 +17,10 @@ import com.google.firebase.messaging.RemoteMessage
  *   - `call.ring_cancel` → tear the ring down (answered elsewhere,
  *                          caller hung up, or the ring timed out).
  *
- * Alert pushes should use FCM `notification` messages that Android renders
- * natively, so they never reach this service — no handling needed here.
+ * Alert pushes should use FCM `notification` messages. Android draws those
+ * itself while the app is in the background; in the foreground FCM delivers
+ * them here instead, and [NotificationTaps.showForeground] draws them so they
+ * can be tapped (see NotificationTaps).
  *
  * `onNewToken` covers mid-session FCM token rotation: the webview
  * re-registers the device (either via the live `fcm_token` plugin event or
@@ -27,7 +29,15 @@ import com.google.firebase.messaging.RemoteMessage
 class VoipPushMessagingService : FirebaseMessagingService() {
 
     override fun onMessageReceived(message: RemoteMessage) {
-        val ring = RingPayload.fromFcmData(message.data) ?: return
+        val ring = RingPayload.fromFcmData(message.data)
+        if (ring == null) {
+            if (message.notification != null) {
+                Handler(Looper.getMainLooper()).post {
+                    NotificationTaps.showForeground(applicationContext, message)
+                }
+            }
+            return
+        }
         // Telecom + notification APIs expect the main thread (FCM invokes
         // this on a background executor).
         Handler(Looper.getMainLooper()).post {

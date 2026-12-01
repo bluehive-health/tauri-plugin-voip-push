@@ -13,6 +13,10 @@
  *      start) wait for you.
  *   4. When a call ends (hangup, answered elsewhere, server cancel), call
  *      {@link endCall} to dismiss the native call UI.
+ *   5. Listen for taps on your alert (non-call) notifications
+ *      ({@link onNotificationTap}) and drain them with
+ *      {@link drainPendingNotificationTaps} — also once after boot, since the
+ *      tap that cold-launched the app is queued before your webview exists.
  */
 import { addPluginListener, invoke, type PluginListener } from '@tauri-apps/api/core';
 
@@ -47,6 +51,16 @@ export interface CallAction {
   lineName?: string;
 }
 
+/** A tap on an alert (non-call) push notification. */
+export interface NotificationTap {
+  /** Notification id (APNs request identifier / FCM message id). */
+  id: string;
+  /** The push's custom data: top-level keys minus `aps` (iOS), or the FCM `data` map. */
+  data: Record<string, string>;
+  /** Milliseconds since the Unix epoch. */
+  tappedAt: number;
+}
+
 /**
  * Request notification permission, register with APNs/FCM, and resolve with
  * the device token(s). Rejects on desktop with an "unsupported" error the
@@ -65,6 +79,28 @@ export async function drainPendingCallActions(): Promise<CallAction[]> {
     `plugin:${PLUGIN}|drain_pending_call_actions`,
   );
   return response.actions;
+}
+
+/**
+ * Read-and-clear the queue of taps on alert notifications. Returns an
+ * empty list on desktop.
+ */
+export async function drainPendingNotificationTaps(): Promise<NotificationTap[]> {
+  const response = await invoke<{ taps: NotificationTap[] }>(
+    `plugin:${PLUGIN}|drain_pending_notification_taps`,
+  );
+  return response.taps;
+}
+
+/**
+ * The user tapped an alert notification while the webview was alive. The
+ * tap is also queued: drain it (and dedupe on `id`) rather than handling
+ * both the event and the drained copy.
+ */
+export async function onNotificationTap(
+  handler: (tap: NotificationTap) => void,
+): Promise<PluginListener> {
+  return addPluginListener(PLUGIN, 'notification_tap', handler);
 }
 
 /**

@@ -219,6 +219,7 @@ of a user's devices when the ring resolves anywhere.
 | ---------------------------- | --------------------------------------------------- |
 | `register_for_push`          | Permission prompt + token acquisition               |
 | `drain_pending_call_actions` | Read-and-clear queued Answer/Decline/End actions    |
+| `drain_pending_notification_taps` | Read-and-clear queued alert-notification taps |
 | `end_call`                   | Dismiss the native call UI for a `callId`           |
 
 | Event           | Platform | Fired when                                          |
@@ -227,6 +228,7 @@ of a user's devices when the ring resolves anywhere.
 | `fcm_token`     | Android  | FCM token rotated mid-session                       |
 | `call_action`   | both     | A native call action was queued — drain the queue   |
 | `audio_session` | iOS      | CallKit activated/deactivated the app audio session |
+| `notification_tap` | both  | The user tapped an alert (non-call) notification     |
 
 The two token events stay separate on purpose: iOS carries **two** tokens
 (APNs alert + PushKit VoIP) with different destinations on your server,
@@ -238,6 +240,30 @@ while Android has one FCM token.
 every incoming-call report and on Answer, but never activates it itself —
 CallKit does. Start (or resume) your WebRTC / Web Audio graph when
 `active` is `true`; a `resume()` issued before that point can hang.
+
+### Alert-notification taps
+
+Ordinary alert pushes (APNs `alert` pushes, FCM `notification` messages)
+are not calls, but apps usually want to know which one was tapped. A tap,
+whether the app was in the foreground, in the background, or cold-launched
+by it, is queued as `{ id, data, tappedAt }` and announced with
+`notification_tap`. `data` is the push's custom keys: every top-level key
+except `aps` on iOS, the `data` map on Android. Drain with
+`drain_pending_notification_taps` on the event and once after boot; the
+queue is deduped by `id`, capped at 20 and age-expired after 24 hours.
+
+- **iOS:** the plugin becomes the `UNUserNotificationCenter` delegate and
+  forwards local notifications to the delegate that was there before it
+  (for example the Tauri notification plugin), so those keep working.
+  Remote alerts are now shown as banners while the app is in the
+  foreground (iOS hides them by default) so they can be tapped there too.
+- **Android:** taps arrive as the launcher activity's intent (cold start)
+  or through `onNewIntent`, so the activity should be `singleTask` or
+  `singleTop` (Tauri's default is `singleTask`). FCM draws notification
+  messages only in the background; in the foreground the plugin draws them
+  itself, on its "Alerts" channel unless the message names an existing
+  channel. Handled ids are remembered so a recreated activity or a launch
+  from Recents doesn't report the same tap twice.
 
 ## Security
 

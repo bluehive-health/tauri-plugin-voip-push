@@ -3,7 +3,7 @@ use std::marker::PhantomData;
 use serde::de::DeserializeOwned;
 use tauri::{plugin::PluginApi, AppHandle, Runtime};
 
-use crate::{DrainedCallActions, PushRegistration};
+use crate::{DrainedCallActions, DrainedNotificationTaps, PushRegistration};
 
 /// Non-mobile stand-in: `register_for_push` always reports "unsupported" so
 /// the webview can call the command unconditionally and swallow the error;
@@ -25,6 +25,10 @@ impl<R: Runtime> VoipPush<R> {
 
     pub async fn drain_pending_call_actions(&self) -> crate::Result<DrainedCallActions> {
         Ok(DrainedCallActions::default())
+    }
+
+    pub async fn drain_pending_notification_taps(&self) -> crate::Result<DrainedNotificationTaps> {
+        Ok(DrainedNotificationTaps::default())
     }
 
     pub async fn end_call(&self, _call_id: String) -> crate::Result<()> {

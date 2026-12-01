@@ -5,4 +5,5 @@
     <string name="voip_push_unknown_caller">Unknown caller</string>
     <string name="voip_push_answer">Answer</string>
     <string name="voip_push_decline">Decline</string>
+    <string name="voip_push_alerts_channel">Alerts</string>
 </resources>

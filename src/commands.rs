@@ -1,6 +1,6 @@
 use tauri::{command, AppHandle, Runtime, State};
 
-use crate::{DrainedCallActions, PushRegistration, Result, VoipPush};
+use crate::{DrainedCallActions, DrainedNotificationTaps, PushRegistration, Result, VoipPush};
 
 /// Request notification permission, register with APNs/FCM, and return the
 /// device token. `async` is load-bearing: it moves the command off the main
@@ -25,6 +25,16 @@ pub(crate) async fn drain_pending_call_actions<R: Runtime>(
     voip_push: State<'_, VoipPush<R>>,
 ) -> Result<DrainedCallActions> {
     voip_push.drain_pending_call_actions().await
+}
+
+/// Read-and-clear the queue of taps on ordinary (non-call) push
+/// notifications. Returns an empty list on desktop.
+#[command]
+pub(crate) async fn drain_pending_notification_taps<R: Runtime>(
+    _app: AppHandle<R>,
+    voip_push: State<'_, VoipPush<R>>,
+) -> Result<DrainedNotificationTaps> {
+    voip_push.drain_pending_notification_taps().await
 }
 
 /// Dismiss the native call UI (CallKit / Telecom) for a call the webview
