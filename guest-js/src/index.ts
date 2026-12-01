@@ -13,6 +13,10 @@
  *      start) wait for you.
  *   4. When a call ends (hangup, answered elsewhere, server cancel), call
  *      {@link endCall} to dismiss the native call UI.
+ *   5. Listen for taps on your alert (non-call) notifications
+ *      ({@link onNotificationTap}) and drain them with
+ *      {@link drainPendingNotificationTaps} — also once after boot, since the
+ *      tap that cold-launched the app is queued before your webview exists.
  */
 import { addPluginListener, invoke, type PluginListener } from '@tauri-apps/api/core';
 
@@ -47,6 +51,23 @@ export interface CallAction {
   lineName?: string;
 }
 
+/** A tap on an alert (non-call) push notification. */
+export interface NotificationTap {
+  /**
+   * Unique per delivered notification: iOS, the request identifier plus its
+   * delivery time (the identifier alone equals `apns-collapse-id` when set);
+   * Android, the FCM message id.
+   */
+  id: string;
+  /**
+   * The push's custom data: top-level keys minus `aps` (iOS; objects, arrays
+   * and null JSON-encoded), or the FCM `data` map. Untrusted: validate it.
+   */
+  data: Record<string, string>;
+  /** Milliseconds since the Unix epoch. */
+  tappedAt: number;
+}
+
 /**
  * Request notification permission, register with APNs/FCM, and resolve with
  * the device token(s). Rejects on desktop with an "unsupported" error the
@@ -65,6 +86,26 @@ export async function drainPendingCallActions(): Promise<CallAction[]> {
     `plugin:${PLUGIN}|drain_pending_call_actions`,
   );
   return response.actions;
+}
+
+/**
+ * Read-and-clear the queue of taps on alert notifications. Returns an
+ * empty list on desktop.
+ */
+export async function drainPendingNotificationTaps(): Promise<NotificationTap[]> {
+  const response = await invoke<{ taps: NotificationTap[] }>(
+    `plugin:${PLUGIN}|drain_pending_notification_taps`,
+  );
+  return response.taps;
+}
+
+/**
+ * A tap on an alert notification was queued. The event carries no data
+ * (any window allowed to listen would otherwise see the push's contents):
+ * call {@link drainPendingNotificationTaps} to get the taps.
+ */
+export async function onNotificationTap(handler: () => void): Promise<PluginListener> {
+  return addPluginListener(PLUGIN, 'notification_tap', () => handler());
 }
 
 /**

@@ -5,7 +5,7 @@ use tauri::{
     AppHandle, Runtime,
 };
 
-use crate::{DrainedCallActions, PushRegistration};
+use crate::{DrainedCallActions, DrainedNotificationTaps, PushRegistration};
 
 #[cfg(target_os = "ios")]
 tauri::ios_plugin_binding!(init_plugin_voip_push);
@@ -39,6 +39,11 @@ impl<R: Runtime> VoipPush<R> {
 
     pub async fn drain_pending_call_actions(&self) -> crate::Result<DrainedCallActions> {
         self.run_blocking::<DrainedCallActions, _>("drainPendingCallActions", ())
+            .await
+    }
+
+    pub async fn drain_pending_notification_taps(&self) -> crate::Result<DrainedNotificationTaps> {
+        self.run_blocking::<DrainedNotificationTaps, _>("drainPendingNotificationTaps", ())
             .await
     }
 

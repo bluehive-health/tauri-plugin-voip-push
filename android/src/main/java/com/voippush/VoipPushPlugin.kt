@@ -3,6 +3,7 @@ package com.voippush
 import android.Manifest
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.provider.Settings
 import android.webkit.WebView
@@ -38,6 +39,13 @@ import com.google.firebase.messaging.FirebaseMessaging
  * exactly like iOS. `endCall` dismisses the native call when the webview
  * reports it over.
  *
+ * Alert-notification taps: a tap on an alert (non-call) push — app in the
+ * foreground, background, or cold-launched by the tap — reaches us as the
+ * activity's launch intent or via [onNewIntent]. It is queued
+ * (NotificationTaps) and announced with a `notification_tap` event; the
+ * webview drains it with `drainPendingNotificationTaps`, as with call
+ * actions.
+ *
  * Requires the consuming app module to have Firebase configured
  * (google-services.json + the Google Services Gradle plugin). Without it,
  * FirebaseMessaging throws and we reject, which the caller can swallow.
@@ -56,10 +64,52 @@ class VoipPushPlugin(activity: Activity) : Plugin(activity) {
      * resources.
      */
     private val appContext = activity.applicationContext
+    private val hostActivity = activity
 
     override fun load(webView: WebView) {
         super.load(webView)
         instance = this
+        // Cold start: the tap that launched the app is the launch intent.
+        handleIntent(hostActivity.intent)
+    }
+
+    /** App already running (singleTask/singleTop activity): a tap arrives here. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIntent(intent)
+    }
+
+    private fun handleIntent(intent: Intent?) {
+        NotificationTaps.recordFromIntent(appContext, intent) ?: return
+        try {
+            // A signal only: the tap's data comes from the drain command,
+            // which needs `allow-drain-pending-notification-taps`. Listeners
+            // (allowed by `voip-push:minimal`) must not receive push data.
+            trigger("notification_tap", JSObject())
+        } catch (e: Exception) {
+            /* webview not ready — its post-boot drain picks the tap up */
+        }
+    }
+
+    /**
+     * Return (and clear) the queued notification taps. The webview calls
+     * this after it boots and on every `notification_tap` event.
+     */
+    @Command
+    fun drainPendingNotificationTaps(invoke: Invoke) {
+        val arr = JSArray()
+        for (tap in NotificationTaps.drain(appContext)) arr.put(tapToJs(tap))
+        invoke.resolve(JSObject().apply { put("taps", arr) })
+    }
+
+    private fun tapToJs(tap: NotificationTap): JSObject {
+        val data = JSObject()
+        for ((key, value) in tap.data) data.put(key, value)
+        return JSObject().apply {
+            put("id", tap.id)
+            put("data", data)
+            put("tappedAt", tap.tappedAt)
+        }
     }
 
     @Command

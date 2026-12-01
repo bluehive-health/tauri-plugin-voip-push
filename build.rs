@@ -2,11 +2,12 @@ const COMMANDS: &[&str] = &[
     "register_for_push",
     // VoIP + native call bridge. `register_listener`/`remove_listener`
     // back the webview's `addPluginListener` (voip_token / fcm_token /
-    // call_action events); the other two route through the Rust command
+    // call_action / notification_tap events); the others route through the Rust command
     // handlers in src/commands.rs.
     "register_listener",
     "remove_listener",
     "drain_pending_call_actions",
+    "drain_pending_notification_taps",
     "end_call",
 ];
 

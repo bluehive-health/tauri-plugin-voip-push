@@ -1,22 +1,24 @@
 "$schema" = "schemas/schema.json"
 
 [default]
-description = "Allows the app to register this device for APNs/FCM push notifications and bridge native call ring events (CallKit on iOS, Telecom/ConnectionService on Android) to the webview."
+description = "Allows the app to register this device for APNs/FCM push notifications, receive taps on its alert notifications, and bridge native call ring events (CallKit on iOS, Telecom/ConnectionService on Android) to the webview."
 permissions = [
   "allow-register-for-push",
   "allow-register-listener",
   "allow-remove-listener",
   "allow-drain-pending-call-actions",
+  "allow-drain-pending-notification-taps",
   "allow-end-call",
 ]
 
 # For apps that load remote or otherwise less-trusted content: token
 # registration and rotation events only, without the call-action bridge
 # (drained actions carry signed call-join tokens, and end_call can kill
-# live calls).
+# live calls) or alert-tap data. Listening is allowed, so the tap event is a
+# payload-free signal; tap data needs allow-drain-pending-notification-taps.
 [[set]]
 identifier = "minimal"
-description = "Push-token registration and rotation events only — no access to queued call actions (which carry call-join tokens) or to ending calls."
+description = "Push-token registration and rotation events only — no access to queued call actions (which carry call-join tokens), alert-notification tap data, or ending calls. The notification_tap event it can listen to carries no data."
 permissions = [
   "allow-register-for-push",
   "allow-register-listener",
