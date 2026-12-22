@@ -225,6 +225,9 @@ of a user's devices when the ring resolves anywhere.
 | `drain_pending_call_actions` | Read-and-clear queued Answer/Decline/End actions    |
 | `drain_pending_notification_taps` | Read-and-clear queued alert-notification taps |
 | `end_call`                   | Dismiss the native call UI for a `callId`           |
+| `configure_native_media`     | Store/clear the native-media credential; reports engine support |
+| `get_active_call`            | The call the native media engine carries, if any    |
+| `set_call_muted` / `send_call_digits` / `set_call_speaker` | Control that call |
 
 | Event           | Platform | Fired when                                          |
 | --------------- | -------- | --------------------------------------------------- |
@@ -233,6 +236,7 @@ of a user's devices when the ring resolves anywhere.
 | `call_action`   | both     | A native call action was queued — drain the queue   |
 | `audio_session` | iOS      | CallKit activated/deactivated the app audio session |
 | `notification_tap` | both  | An alert-notification tap was queued — drain the queue (no payload) |
+| `native_call`   | both     | A native-media call changed state (incl. `ended`), mute or speaker |
 
 The two token events stay separate on purpose: iOS carries **two** tokens
 (APNs alert + PushKit VoIP) with different destinations on your server,
@@ -244,6 +248,49 @@ while Android has one FCM token.
 every incoming-call report and on Answer, but never activates it itself —
 CallKit does. Start (or resume) your WebRTC / Web Audio graph when
 `active` is `true`; a `resume()` issued before that point can hang.
+
+### Native call audio
+
+A webview can't use the microphone while the phone is locked, and on iOS an
+answered CallKit call gives the audio session to the app process, not to
+WebKit. So by default the native call UI is ring-only: the webview joins the
+audio once the user opens the app. To talk straight from the lock screen the
+app can ship a **media engine** — native code (e.g. a VoIP SDK) that places
+the answered call's audio leg in the app process. The plugin stays SDK-free:
+
+- **iOS:** name an `NSObject` subclass in the `VoipPushMediaEngine`
+  Info.plist key. It implements `connect:` (`NSDictionary`: `callId`,
+  `uuid`, `token`, `params`), `disconnect:` (call id), `setMuted:`
+  (`callId`, `muted`), `sendDigits:` (`callId`, `digits`) and
+  `setAudioEnabled:` (`NSNumber`, from CallKit's `didActivate` /
+  `didDeactivate`), and posts `VoipPushMediaEngineEvent` notifications with
+  `callId`, `state` and an optional `error`.
+- **Android:** implement `com.voippush.NativeCallEngine` (public no-arg
+  constructor) and name it with
+  `<meta-data android:name="com.voippush.MEDIA_ENGINE" android:value="…"/>`.
+  Also declare the call service and its permissions in the app manifest:
+
+  ```xml
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+  <service
+      android:name="com.voippush.NativeCallService"
+      android:exported="false"
+      android:foregroundServiceType="phoneCall|microphone" />
+  ```
+
+Then pass your backend's device credential to `configure_native_media`
+(`null` on sign-out). On Answer the plugin adds `"media": "native"` and
+`"media_token": "<credential>"` to the [native answer callback](#native-answer-callback).
+If the response is `200` with
+`{"media": {"token": "…", "params": {…}, "context": {…}}}`, the engine
+connects with `token` + `params` and the system call stays up for the whole
+conversation (Android adds a `phoneCall`/`microphone` foreground service
+with an ongoing-call notification). The webview gets an `answer` action
+with `nativeMedia: true` and `context`, then `native_call` events — it shows
+the call and must not join the audio itself; `end_call` hangs the leg up. A
+`4xx` ends the call; any other response falls back to the ring-only flow.
 
 ### Alert-notification taps
 
