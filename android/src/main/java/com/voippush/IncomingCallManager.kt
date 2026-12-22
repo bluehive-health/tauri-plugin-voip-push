@@ -237,7 +237,7 @@ object IncomingCallManager {
             if (status == 200 && engine != null && token.isNotEmpty() && params != null) {
                 val answer = answerAction(ring).copy(
                     nativeMedia = true,
-                    context = media?.optJSONObject("context")?.toStringMap(),
+                    context = media.optJSONObject("context")?.toStringMap(),
                 )
                 val call = NativeMediaCall(answer)
                 mediaCalls[callId] = call
