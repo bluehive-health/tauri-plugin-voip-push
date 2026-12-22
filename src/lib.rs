@@ -68,6 +68,53 @@ pub struct CallAction {
     /// Line / queue display name, shown as "Line · number" fallback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line_name: Option<String>,
+    /// The app's media engine carries this call's audio — the webview only
+    /// shows the call. Present on `"answer"` when true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_media: Option<bool>,
+    /// Backend-supplied identifiers for a native-media call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<std::collections::BTreeMap<String, String>>,
+}
+
+/// A call whose audio the app's native media engine carries, as reported by
+/// `get_active_call` and the `native_call` event.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeCall {
+    pub call_id: String,
+    /// `connecting` | `ringing` | `connected` | `reconnecting` | `reconnected` | `ended`
+    pub state: String,
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
+    pub speaker: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<std::collections::BTreeMap<String, String>>,
+}
+
+/// Response of `get_active_call`.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveCall {
+    #[serde(default)]
+    pub call: Option<NativeCall>,
+}
+
+/// Response of `configure_native_media`.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeMediaSupport {
+    /// The app ships a native media engine.
+    pub available: bool,
 }
 
 /// Response of `drain_pending_call_actions`.
@@ -111,6 +158,11 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             commands::drain_pending_call_actions,
             commands::drain_pending_notification_taps,
             commands::end_call,
+            commands::configure_native_media,
+            commands::get_active_call,
+            commands::set_call_muted,
+            commands::send_call_digits,
+            commands::set_call_speaker,
         ])
         .setup(|app, api| {
             let voip_push = VoipPush::init(app, api)?;
@@ -150,12 +202,36 @@ mod tests {
             from: None,
             person_name: None,
             line_name: None,
+            native_media: None,
+            context: None,
         };
         let json = serde_json::to_value(&action).unwrap();
         assert_eq!(json["kind"], "decline");
         assert_eq!(json["callId"], "call-1");
         assert!(json.get("joinToken").is_none());
         assert!(json.get("lineName").is_none());
+        assert!(json.get("nativeMedia").is_none());
+    }
+
+    #[test]
+    fn native_media_answer_round_trips() {
+        let native = r#"{"kind":"answer","callId":"sdk1.o","joinToken":"tok","nativeMedia":true,"context":{"call_id":"c1","role":"primary"}}"#;
+        let action: CallAction = serde_json::from_str(native).unwrap();
+        assert_eq!(action.native_media, Some(true));
+        let json = serde_json::to_value(&action).unwrap();
+        assert_eq!(json["context"]["call_id"], "c1");
+    }
+
+    #[test]
+    fn active_call_tolerates_no_call() {
+        let empty: ActiveCall = serde_json::from_str("{}").unwrap();
+        assert!(empty.call.is_none());
+        let native = r#"{"call":{"callId":"sdk1.o","state":"connected","muted":true,"speaker":false}}"#;
+        let active: ActiveCall = serde_json::from_str(native).unwrap();
+        let call = active.call.unwrap();
+        assert_eq!(call.state, "connected");
+        assert!(call.muted);
+        assert!(call.context.is_none());
     }
 
     #[test]

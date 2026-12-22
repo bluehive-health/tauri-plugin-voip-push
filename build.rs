@@ -9,6 +9,12 @@ const COMMANDS: &[&str] = &[
     "drain_pending_call_actions",
     "drain_pending_notification_taps",
     "end_call",
+    // Native call audio (app-provided media engine).
+    "configure_native_media",
+    "get_active_call",
+    "set_call_muted",
+    "send_call_digits",
+    "set_call_speaker",
 ];
 
 fn main() {
@@ -16,6 +22,7 @@ fn main() {
     // ios/ package into the Rust staticlib on iOS targets; the android/
     // library project is linked into the app's Gradle build by the Tauri CLI).
     println!("cargo:rerun-if-changed=ios/Sources/VoipPushPlugin.swift");
+    println!("cargo:rerun-if-changed=ios/Sources/MediaEngine.swift");
     println!("cargo:rerun-if-changed=ios/Package.swift");
     println!("cargo:rerun-if-changed=android/src/main");
 
