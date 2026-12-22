@@ -138,6 +138,8 @@ class CallStateStore(context: Context) {
                 .put("from", action.from)
                 .put("personName", action.personName)
                 .put("lineName", action.lineName)
+                .put("nativeMedia", action.nativeMedia)
+                .put("context", action.context?.let { JSONObject(it) })
                 .put("queuedAt", System.currentTimeMillis()),
         )
         while (actions.length() > MAX_PENDING_ACTIONS) actions.remove(0)
@@ -163,6 +165,8 @@ class CallStateStore(context: Context) {
                         from = json.optStringOrNull("from"),
                         personName = json.optStringOrNull("personName"),
                         lineName = json.optStringOrNull("lineName"),
+                        nativeMedia = json.optBoolean("nativeMedia"),
+                        context = json.optJSONObject("context")?.toStringMap(),
                     ),
                 )
             } catch (e: Exception) {
@@ -189,6 +193,9 @@ class CallStateStore(context: Context) {
         val value = optString(key)
         return value.ifEmpty { null }
     }
+
+    private fun JSONObject.toStringMap(): Map<String, String> =
+        keys().asSequence().associateWith { optString(it) }
 
     private fun readActions(): JSONArray {
         val raw = prefs.getString(ACTIONS_KEY, null) ?: return JSONArray()

@@ -150,6 +150,10 @@ class VoipPushPlugin(activity: Activity) : Plugin(activity) {
                     action.from?.let { put("from", it) }
                     action.personName?.let { put("personName", it) }
                     action.lineName?.let { put("lineName", it) }
+                    if (action.nativeMedia) put("nativeMedia", true)
+                    action.context?.let { context ->
+                        put("context", JSObject().apply { context.forEach { (k, v) -> put(k, v) } })
+                    }
                 },
             )
         }
@@ -169,6 +173,64 @@ class VoipPushPlugin(activity: Activity) : Plugin(activity) {
             IncomingCallManager.endFromSpa(appContext, args.callId)
         }
         invoke.resolve()
+    }
+
+    /**
+     * Store (or clear, with a null credential) the backend's native-media
+     * credential and report whether the app ships a media engine.
+     */
+    @Command
+    fun configureNativeMedia(invoke: Invoke) {
+        val args = invoke.parseArgs(ConfigureNativeMediaArgs::class.java)
+        NativeMedia.setCredential(appContext, args.credential)
+        invoke.resolve(JSObject().put("available", NativeMedia.engine(appContext) != null))
+    }
+
+    /** The call the media engine is carrying, if any. */
+    @Command
+    fun getActiveCall(invoke: Invoke) {
+        val result = JSObject()
+        IncomingCallManager.activeCall()?.let { result.put("call", it) }
+        invoke.resolve(result)
+    }
+
+    @Command
+    fun setCallMuted(invoke: Invoke) {
+        val args = invoke.parseArgs(SetCallMutedArgs::class.java)
+        if (IncomingCallManager.setMuted(appContext, args.callId, args.muted)) {
+            invoke.resolve()
+        } else {
+            invoke.reject("no native call ${args.callId}")
+        }
+    }
+
+    @Command
+    fun sendCallDigits(invoke: Invoke) {
+        val args = invoke.parseArgs(SendCallDigitsArgs::class.java)
+        if (IncomingCallManager.sendDigits(appContext, args.callId, args.digits)) {
+            invoke.resolve()
+        } else {
+            invoke.reject("no native call ${args.callId}")
+        }
+    }
+
+    @Command
+    fun setCallSpeaker(invoke: Invoke) {
+        val args = invoke.parseArgs(SetCallSpeakerArgs::class.java)
+        if (IncomingCallManager.setSpeaker(appContext, args.callId, args.on)) {
+            invoke.resolve()
+        } else {
+            invoke.reject("no native call ${args.callId}")
+        }
+    }
+
+    /** A native-media call changed state, mute or speaker. */
+    fun emitNativeCall(call: JSObject) {
+        try {
+            trigger("native_call", call)
+        } catch (e: Exception) {
+            /* webview not ready — it reads getActiveCall after it boots */
+        }
     }
 
     /** A call action was queued natively — tell a live webview to drain. */
@@ -233,4 +295,27 @@ class VoipPushPlugin(activity: Activity) : Plugin(activity) {
 @InvokeArg
 class EndCallArgs {
     var callId: String = ""
+}
+
+@InvokeArg
+class ConfigureNativeMediaArgs {
+    var credential: String? = null
+}
+
+@InvokeArg
+class SetCallMutedArgs {
+    var callId: String = ""
+    var muted: Boolean = false
+}
+
+@InvokeArg
+class SendCallDigitsArgs {
+    var callId: String = ""
+    var digits: String = ""
+}
+
+@InvokeArg
+class SetCallSpeakerArgs {
+    var callId: String = ""
+    var on: Boolean = false
 }

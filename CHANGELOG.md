@@ -30,6 +30,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Native call audio: an app-provided media engine can carry an answered
+  call's audio in the app process, so the user talks straight from the lock
+  screen and the system call stays up for the whole conversation. New
+  commands `configure_native_media`, `get_active_call`, `set_call_muted`,
+  `send_call_digits`, `set_call_speaker` and the `native_call` event (all in
+  `voip-push:default`); answer actions gain `nativeMedia` and `context`. The
+  plugin links no VoIP SDK; without an engine nothing changes. See the README.
 - Alert-notification taps: a tap on an ordinary (non-call) push
   notification is queued as `{ id, data, tappedAt }` and announced with a
   `notification_tap` event, for foreground, background and cold-launch taps

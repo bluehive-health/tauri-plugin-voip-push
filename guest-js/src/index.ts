@@ -17,6 +17,11 @@
  *      ({@link onNotificationTap}) and drain them with
  *      {@link drainPendingNotificationTaps} — also once after boot, since the
  *      tap that cold-launched the app is queued before your webview exists.
+ *   6. Optional native call audio: if your app ships a media engine (see the
+ *      README), pass your backend's device credential to
+ *      {@link configureNativeMedia}. An answer the engine carries arrives with
+ *      `nativeMedia: true`; show it with {@link getActiveCall} and
+ *      {@link onNativeCall} instead of joining the audio yourself.
  */
 import { addPluginListener, invoke, type PluginListener } from '@tauri-apps/api/core';
 
@@ -49,6 +54,23 @@ export interface CallAction {
   personName?: string;
   /** Line / queue display name — present on `answer`. */
   lineName?: string;
+  /** The app's media engine carries this call's audio — present on `answer`. */
+  nativeMedia?: boolean;
+  /** Backend-supplied identifiers for a native-media call. */
+  context?: Record<string, string>;
+}
+
+/** A call whose audio the app's native media engine carries. */
+export interface NativeCall {
+  callId: string;
+  state: 'connecting' | 'ringing' | 'connected' | 'reconnecting' | 'reconnected' | 'ended';
+  muted: boolean;
+  speaker: boolean;
+  from?: string;
+  personName?: string;
+  lineName?: string;
+  joinToken?: string;
+  context?: Record<string, string>;
 }
 
 /** A tap on an alert (non-call) push notification. */
@@ -151,4 +173,42 @@ export async function onAudioSession(
   handler: (event: { active: boolean }) => void,
 ): Promise<PluginListener> {
   return addPluginListener(PLUGIN, 'audio_session', handler);
+}
+
+/**
+ * Store your backend's device credential for native call audio (`null`
+ * clears it, e.g. on sign-out). Resolves whether the app ships a native
+ * media engine; `false` on desktop.
+ */
+export async function configureNativeMedia(
+  credential: string | null,
+): Promise<{ available: boolean }> {
+  return invoke(`plugin:${PLUGIN}|configure_native_media`, { credential });
+}
+
+/** The call the native media engine is carrying, or null. */
+export async function getActiveCall(): Promise<NativeCall | null> {
+  const response = await invoke<{ call?: NativeCall | null }>(
+    `plugin:${PLUGIN}|get_active_call`,
+  );
+  return response.call ?? null;
+}
+
+/** A native-media call changed state (including `ended`), mute or speaker. */
+export async function onNativeCall(
+  handler: (call: NativeCall) => void,
+): Promise<PluginListener> {
+  return addPluginListener(PLUGIN, 'native_call', handler);
+}
+
+export async function setCallMuted(callId: string, muted: boolean): Promise<void> {
+  return invoke(`plugin:${PLUGIN}|set_call_muted`, { callId, muted });
+}
+
+export async function sendCallDigits(callId: string, digits: string): Promise<void> {
+  return invoke(`plugin:${PLUGIN}|send_call_digits`, { callId, digits });
+}
+
+export async function setCallSpeaker(callId: string, on: boolean): Promise<void> {
+  return invoke(`plugin:${PLUGIN}|set_call_speaker`, { callId, on });
 }
