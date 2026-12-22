@@ -85,11 +85,15 @@ data class PendingCallAction(
     val from: String? = null,
     val personName: String? = null,
     val lineName: String? = null,
+    /** The app's media engine carries this call's audio; the webview only shows it. */
+    val nativeMedia: Boolean = false,
+    /** Backend-supplied call identifiers for a native-media answer. */
+    val context: Map<String, String>? = null,
 ) {
     /** Redacts the join token — a leaked one lets anyone join the call. */
     override fun toString(): String =
         "PendingCallAction(kind=$kind, callId=$callId, joinToken=<redacted>, from=$from, " +
-            "personName=$personName, lineName=$lineName)"
+            "personName=$personName, lineName=$lineName, nativeMedia=$nativeMedia)"
 
     companion object {
         const val KIND_ANSWER = "answer"

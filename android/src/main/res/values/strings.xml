@@ -6,4 +6,6 @@
     <string name="voip_push_answer">Answer</string>
     <string name="voip_push_decline">Decline</string>
     <string name="voip_push_alerts_channel">Alerts</string>
+    <string name="voip_push_ongoing_calls_channel">Ongoing calls</string>
+    <string name="voip_push_ongoing_call">Ongoing call</string>
 </resources>

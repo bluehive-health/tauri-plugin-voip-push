@@ -29,6 +29,7 @@ object IncomingCallNotifier {
 
     const val ACTION_ANSWER = "com.voippush.ACTION_ANSWER"
     const val ACTION_DECLINE = "com.voippush.ACTION_DECLINE"
+    const val ACTION_HANG_UP = "com.voippush.ACTION_HANG_UP"
     const val EXTRA_CALL_ID = "call_id"
 
     fun show(context: Context, ring: RingPayload) {
