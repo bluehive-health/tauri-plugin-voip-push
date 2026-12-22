@@ -58,6 +58,14 @@ import WebKit
  *     resolves only once the end is reported, which is when CallKit starts
  *     deactivating. A `didActivate` that still lands with no call left is
  *     released here, since nothing else will.
+ *   - Native media: when the app ships a media engine (`MediaEngine`) and the
+ *     webview stored a media credential (`configureNativeMedia`), Answer asks
+ *     the backend for a voice token and the engine carries the call's audio
+ *     in this process. The system call then stays up for the whole
+ *     conversation, audio runs while the phone is locked, and the webview
+ *     only adopts the call (`nativeMedia` answer action, `native_call`
+ *     events, `getActiveCall`). Without a native leg it falls back to the
+ *     ring-only hand-off above.
  *
  * Alert-notification taps:
  *
@@ -92,6 +100,64 @@ struct PendingCallAction: Encodable {
   var from: String?
   var personName: String?
   var lineName: String?
+  /// The media engine carries this call's audio; the webview only shows it.
+  var nativeMedia: Bool? = nil
+  /// Backend-supplied call identifiers for a native-media answer.
+  var context: [String: String]? = nil
+}
+
+/// A call whose audio the app's media engine carries. Main-queue only.
+struct NativeMediaCall {
+  /// The queued answer for this call (caller names, join token, context).
+  let answer: PendingCallAction
+  var state = "connecting"
+  var muted = false
+  var speaker = false
+
+  var snapshot: NativeCallSnapshot {
+    NativeCallSnapshot(
+      callId: answer.callId, state: state, muted: muted, speaker: speaker, from: answer.from,
+      personName: answer.personName, lineName: answer.lineName, joinToken: answer.joinToken,
+      context: answer.context)
+  }
+}
+
+/// A native-media call as the webview sees it (`native_call` event payload
+/// and `getActiveCall` result).
+struct NativeCallSnapshot: Encodable {
+  let callId: String
+  /// Engine state, or `ended` once the call is over.
+  let state: String
+  let muted: Bool
+  let speaker: Bool
+  let from: String?
+  let personName: String?
+  let lineName: String?
+  let joinToken: String?
+  let context: [String: String]?
+}
+
+struct ActiveCallResponse: Encodable {
+  let call: NativeCallSnapshot?
+}
+
+struct ConfigureNativeMediaArgs: Decodable {
+  let credential: String?
+}
+
+struct SetCallMutedArgs: Decodable {
+  let callId: String
+  let muted: Bool
+}
+
+struct SendCallDigitsArgs: Decodable {
+  let callId: String
+  let digits: String
+}
+
+struct SetCallSpeakerArgs: Decodable {
+  let callId: String
+  let on: Bool
 }
 
 /// A queued action plus when it was queued, so stale entries (and the
@@ -234,6 +300,14 @@ class VoipPushPlugin: Plugin {
   /// `enqueueCallAction` / `prunePendingCallActions`.
   private var pendingCallActions: [QueuedCallAction] = []
 
+  /// The app's native media engine, when it ships one.
+  fileprivate var mediaEngine: MediaEngine?
+  /// The device credential for native media, mirrored from the Keychain.
+  fileprivate var mediaCredential: String?
+  /// Answered calls whose audio the media engine carries, by call id.
+  fileprivate var mediaCalls: [String: NativeMediaCall] = [:]
+  fileprivate let callController = CXCallController()
+
   /// Alert-notification taps not yet drained by the webview (main-queue
   /// only). Deduped by id, capped and age-expired like call actions.
   private var pendingNotificationTaps: [NotificationTap] = []
@@ -249,6 +323,13 @@ class VoipPushPlugin: Plugin {
     // cold-launched the app is never delivered.
     installNotificationDelegate()
     DispatchQueue.main.async {
+      self.mediaEngine = MediaEngine.load()
+      self.mediaCredential = MediaCredentialStore.read()
+      NotificationCenter.default.addObserver(
+        forName: MediaEngine.eventNotification, object: nil, queue: .main
+      ) { [weak self] note in
+        self?.handleMediaEvent(note.userInfo)
+      }
       self.setUpCallKit()
       self.setUpPushKit()
     }
@@ -444,6 +525,78 @@ extension VoipPushPlugin: PKPushRegistryDelegate, CXProviderDelegate {
       self.endSystemCall(callId: args.callId, reason: .remoteEnded) {
         invoke.resolve()
       }
+    }
+  }
+
+  /// Store (or clear, with a null credential) the backend's native-media
+  /// credential and report whether the app ships a media engine — the
+  /// webview registers the device for native media only when it does.
+  @objc func configureNativeMedia(_ invoke: Invoke) throws {
+    let args = try invoke.parseArgs(ConfigureNativeMediaArgs.self)
+    DispatchQueue.main.async {
+      MediaCredentialStore.write(args.credential)
+      self.mediaCredential = args.credential?.isEmpty == false ? args.credential : nil
+      invoke.resolve(["available": self.mediaEngine != nil])
+    }
+  }
+
+  /// The call the media engine is carrying, if any — the webview adopts it
+  /// after a (re)load instead of joining the audio itself.
+  @objc func getActiveCall(_ invoke: Invoke) {
+    DispatchQueue.main.async {
+      invoke.resolve(ActiveCallResponse(call: self.mediaCalls.values.first?.snapshot))
+    }
+  }
+
+  /// Mute through CallKit, so the system call screen stays in sync; the
+  /// `CXSetMutedCallAction` handler reaches the engine.
+  @objc func setCallMuted(_ invoke: Invoke) throws {
+    let args = try invoke.parseArgs(SetCallMutedArgs.self)
+    DispatchQueue.main.async {
+      guard self.mediaCalls[args.callId] != nil, let uuid = self.uuidByCallId[args.callId] else {
+        invoke.reject("no native call \(args.callId)")
+        return
+      }
+      let action = CXSetMutedCallAction(call: uuid, muted: args.muted)
+      self.callController.request(CXTransaction(action: action)) { error in
+        if let error = error {
+          invoke.reject("mute failed: \(error.localizedDescription)")
+        } else {
+          invoke.resolve()
+        }
+      }
+    }
+  }
+
+  @objc func sendCallDigits(_ invoke: Invoke) throws {
+    let args = try invoke.parseArgs(SendCallDigitsArgs.self)
+    DispatchQueue.main.async {
+      guard self.mediaCalls[args.callId] != nil else {
+        invoke.reject("no native call \(args.callId)")
+        return
+      }
+      self.mediaEngine?.sendDigits(callId: args.callId, digits: args.digits)
+      invoke.resolve()
+    }
+  }
+
+  @objc func setCallSpeaker(_ invoke: Invoke) throws {
+    let args = try invoke.parseArgs(SetCallSpeakerArgs.self)
+    DispatchQueue.main.async {
+      guard var call = self.mediaCalls[args.callId] else {
+        invoke.reject("no native call \(args.callId)")
+        return
+      }
+      do {
+        try AVAudioSession.sharedInstance().overrideOutputAudioPort(args.on ? .speaker : .none)
+      } catch {
+        invoke.reject("speaker change failed: \(error.localizedDescription)")
+        return
+      }
+      call.speaker = args.on
+      self.mediaCalls[args.callId] = call
+      self.emitNativeCall(call.snapshot)
+      invoke.resolve()
     }
   }
 
@@ -694,6 +847,11 @@ extension VoipPushPlugin: PKPushRegistryDelegate, CXProviderDelegate {
     answerUrlByCallId.removeValue(forKey: callId)
     answeredCallIds.remove(callId)
     awaitingAudioActivation.remove(callId)
+    if var call = mediaCalls.removeValue(forKey: callId) {
+      mediaEngine?.disconnect(callId: callId)
+      call.state = "ended"
+      emitNativeCall(call.snapshot)
+    }
     if let deferred = deferredEnds.removeValue(forKey: callId) {
       // Ended by another path (system End tap, server cancel) while parked.
       deferred.timeout.cancel()
@@ -712,12 +870,28 @@ extension VoipPushPlugin: PKPushRegistryDelegate, CXProviderDelegate {
   /// answer). Fire-and-forget; a background task lets it finish while
   /// suspended. Never logs the URL or the join token.
   private func postAnswerCallback(url: URL, callId: String, joinToken: String) {
-    let body: [String: String] = [
+    sendAnswerCallback(url: url, callId: callId, body: answerCallbackBody(callId, joinToken))
+  }
+
+  private func answerCallbackBody(_ callId: String, _ joinToken: String) -> [String: String] {
+    [
       "call_id": callId,
       "join_token": joinToken,
       "device_id": UIDevice.current.identifierForVendor?.uuidString ?? "unknown",
     ]
-    guard let data = try? JSONSerialization.data(withJSONObject: body) else { return }
+  }
+
+  /// POST an answer callback inside a background task. `completion` runs on
+  /// the main queue with the HTTP status (0 when the request failed) and the
+  /// JSON response body.
+  private func sendAnswerCallback(
+    url: URL, callId: String, body: [String: String],
+    completion: ((Int, [String: Any]?) -> Void)? = nil
+  ) {
+    guard let data = try? JSONSerialization.data(withJSONObject: body) else {
+      completion?(0, nil)
+      return
+    }
     var request = URLRequest(url: url, timeoutInterval: VoipPushPlugin.answerCallbackTimeoutSeconds)
     request.httpMethod = "POST"
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -735,15 +909,21 @@ extension VoipPushPlugin: PKPushRegistryDelegate, CXProviderDelegate {
       NSLog("[voip-push] answer callback for %@ ran out of background time", callId)
       endBackgroundTask()
     }
-    let task = URLSession.shared.dataTask(with: request) { _, response, error in
+    let task = URLSession.shared.dataTask(with: request) { responseData, response, error in
+      let statusCode = error == nil ? (response as? HTTPURLResponse)?.statusCode ?? 0 : 0
       if let error = error {
         NSLog(
           "[voip-push] answer callback for %@ failed: error %ld", callId, (error as NSError).code)
       } else {
-        let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
         NSLog("[voip-push] answer callback for %@: HTTP %ld", callId, statusCode)
       }
-      DispatchQueue.main.async { endBackgroundTask() }
+      let json = responseData.flatMap {
+        (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any]
+      }
+      DispatchQueue.main.async {
+        completion?(statusCode, json)
+        endBackgroundTask()
+      }
     }
     task.resume()
   }
@@ -785,6 +965,9 @@ extension VoipPushPlugin: PKPushRegistryDelegate, CXProviderDelegate {
       // The calls are gone; let the waiting webview proceed.
       cleanUpCall(callId)
     }
+    for callId in Array(mediaCalls.keys) {
+      cleanUpCall(callId)
+    }
     uuidByCallId.removeAll()
     callIdByUuid.removeAll()
     ringInfoByCallId.removeAll()
@@ -800,21 +983,82 @@ extension VoipPushPlugin: PKPushRegistryDelegate, CXProviderDelegate {
       return
     }
     answeredCallIds.insert(callId)
+    configureCallAudioSession()
+    let answerUrl = answerUrlByCallId.removeValue(forKey: callId)
+    if let answerUrl = answerUrl, let joinToken = ring.joinToken, mediaEngine != nil,
+      let credential = mediaCredential
+    {
+      answerNatively(
+        callId: callId, ring: ring, url: answerUrl, joinToken: joinToken, credential: credential)
+    } else {
+      handOffAnswerToWebview(callId: callId, ring: ring)
+      if let answerUrl = answerUrl, let joinToken = ring.joinToken {
+        postAnswerCallback(url: answerUrl, callId: callId, joinToken: joinToken)
+      }
+    }
+    // Note: iOS does NOT foreground the app on a lock-screen answer. With a
+    // media engine the call's audio starts here; otherwise the webview joins
+    // the audio leg when the user opens the app (CallKit shows our icon on
+    // the in-call screen). Foreground answers join immediately via the
+    // call_action event.
+    action.fulfill()
+  }
+
+  /// The webview joins this answered call's audio itself, so the system call
+  /// is ring-only: queue the answer for it to drain.
+  private func handOffAnswerToWebview(callId: String, ring: PendingCallAction) {
     if !audioSessionActive {
       awaitingAudioActivation.insert(callId)
     }
-    configureCallAudioSession()
     enqueueCallAction(ring)  // kind == kindAnswer, carries joinToken/from/names
-    if let answerUrl = answerUrlByCallId.removeValue(forKey: callId),
-      let joinToken = ring.joinToken
-    {
-      postAnswerCallback(url: answerUrl, callId: callId, joinToken: joinToken)
+  }
+
+  /// Answer with the app's media engine: report the answer, receive a voice
+  /// token for this device's leg and place it, keeping the system call up for
+  /// the whole conversation. When the backend offers no native leg (or can't
+  /// be reached) the answer goes to the webview as before.
+  private func answerNatively(
+    callId: String, ring: PendingCallAction, url: URL, joinToken: String, credential: String
+  ) {
+    var body = answerCallbackBody(callId, joinToken)
+    body["media"] = "native"
+    body["media_token"] = credential
+    sendAnswerCallback(url: url, callId: callId, body: body) { status, json in
+      // Ended (hangup, cancel) while the request was in flight.
+      guard self.answeredCallIds.contains(callId), let uuid = self.uuidByCallId[callId] else {
+        return
+      }
+      let media = json?["media"] as? [String: Any]
+      if status == 200, let engine = self.mediaEngine, let token = media?["token"] as? String,
+        let params = media?["params"] as? [String: String]
+      {
+        var answer = ring
+        answer.nativeMedia = true
+        answer.context = media?["context"] as? [String: String]
+        let call = NativeMediaCall(answer: answer)
+        self.mediaCalls[callId] = call
+        let update = CXCallUpdate()
+        update.supportsDTMF = true
+        update.supportsHolding = false
+        update.supportsGrouping = false
+        update.supportsUngrouping = false
+        self.callProvider?.reportCall(with: uuid, updated: update)
+        NSLog("[voip-push] native media leg for %@", callId)
+        engine.connect(callId: callId, uuid: uuid, token: token, params: params)
+        if self.audioSessionActive {
+          engine.setAudioEnabled(true)
+        }
+        self.enqueueCallAction(answer)
+        self.emitNativeCall(call.snapshot)
+      } else if (400..<500).contains(status) {
+        // The offer is gone (answered elsewhere, expired, revoked) — the
+        // webview could not join it either.
+        NSLog("[voip-push] native answer for %@ refused: HTTP %ld", callId, status)
+        self.endSystemCall(callId: callId, reason: .failed)
+      } else {
+        self.handOffAnswerToWebview(callId: callId, ring: ring)
+      }
     }
-    // Note: iOS does NOT foreground the app on a lock-screen answer; the
-    // webview joins the audio leg when the user opens the app (CallKit
-    // shows our icon on the in-call screen). Foreground answers join
-    // immediately via the call_action event.
-    action.fulfill()
   }
 
   /// CallKit activated our audio session (after Answer, or when the system
@@ -825,6 +1069,9 @@ extension VoipPushPlugin: PKPushRegistryDelegate, CXProviderDelegate {
     NSLog("[voip-push] audio session activated")
     audioSessionActive = true
     awaitingAudioActivation.removeAll()
+    if !mediaCalls.isEmpty {
+      mediaEngine?.setAudioEnabled(true)
+    }
     trigger("audio_session", data: ["active": true])
     if !deferredEnds.isEmpty {
       // Reporting the end now makes CallKit deactivate the session itself.
@@ -843,6 +1090,7 @@ extension VoipPushPlugin: PKPushRegistryDelegate, CXProviderDelegate {
   public func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
     NSLog("[voip-push] audio session deactivated")
     audioSessionActive = false
+    mediaEngine?.setAudioEnabled(false)
     trigger("audio_session", data: ["active": false])
   }
 
@@ -871,6 +1119,63 @@ extension VoipPushPlugin: PKPushRegistryDelegate, CXProviderDelegate {
     enqueueCallAction(PendingCallAction(kind: kind, callId: callId))
     cleanUpCall(callId)
     action.fulfill()
+  }
+
+  public func provider(_ provider: CXProvider, perform action: CXSetMutedCallAction) {
+    guard let callId = callIdByUuid[action.callUUID], var call = mediaCalls[callId] else {
+      action.fail()
+      return
+    }
+    mediaEngine?.setMuted(callId: callId, muted: action.isMuted)
+    call.muted = action.isMuted
+    mediaCalls[callId] = call
+    emitNativeCall(call.snapshot)
+    action.fulfill()
+  }
+
+  /// The CallKit keypad. Only a native-media call has a leg to send on.
+  public func provider(_ provider: CXProvider, perform action: CXPlayDTMFCallAction) {
+    guard let callId = callIdByUuid[action.callUUID], mediaCalls[callId] != nil else {
+      action.fail()
+      return
+    }
+    mediaEngine?.sendDigits(callId: callId, digits: action.digits)
+    action.fulfill()
+  }
+
+  // MARK: Native media engine
+
+  /// State reported by the media engine (main queue). A leg that ends on
+  /// its own — remote hangup, network loss — ends the system call and
+  /// queues an `end` so the webview tears its UI down.
+  fileprivate func handleMediaEvent(_ info: [AnyHashable: Any]?) {
+    guard let callId = info?["callId"] as? String, let state = info?["state"] as? String,
+      var call = mediaCalls[callId]
+    else { return }
+    if state == "disconnected" || state == "failed" {
+      NSLog("[voip-push] native media leg for %@ %@", callId, state)
+      mediaCalls.removeValue(forKey: callId)
+      call.state = "ended"
+      emitNativeCall(call.snapshot)
+      enqueueCallAction(PendingCallAction(kind: PendingCallAction.kindEnd, callId: callId))
+      if let uuid = uuidByCallId[callId] {
+        callProvider?.reportCall(
+          with: uuid, endedAt: nil, reason: state == "failed" ? .failed : .remoteEnded)
+      }
+      cleanUpCall(callId)
+      return
+    }
+    call.state = state
+    mediaCalls[callId] = call
+    emitNativeCall(call.snapshot)
+  }
+
+  fileprivate func emitNativeCall(_ snapshot: NativeCallSnapshot) {
+    do {
+      try trigger("native_call", data: snapshot)
+    } catch {
+      NSLog("[voip-push] native_call trigger failed: %@", error.localizedDescription)
+    }
   }
 }
 
